@@ -33,4 +33,4 @@ else
 fi
 
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "Note: add $HOME/.local/bin to your PATH to type 'mrm' in a terminal." ;; esac
-echo "Done. Try: mrm run --gpu -- echo hello"
+echo "Done. Try: mrm status"
