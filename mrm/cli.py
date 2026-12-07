@@ -22,6 +22,8 @@ def _need(a):
         need["gpu"] = 1
     if a.ram:
         need["ram_gb"] = _amount(a.ram)
+    if a.cpu:
+        need["cpu"] = _amount(a.cpu)
     if a.net:
         need["net_mbps"] = _amount(a.net)
     for item in a.res or []:
@@ -38,6 +40,8 @@ def _add_need(p):
     p.add_argument("--net", metavar="MBPS", help="download bandwidth in MB/s")
     p.add_argument("--res", action="append", metavar="NAME=AMOUNT", help="any other resource you defined with `mrm capacity`")
     p.add_argument("--priority", type=int, default=0, help="higher goes first (default 0)")
+    p.add_argument("--group", help="among equal priorities, the group served least recently goes first")
+    p.add_argument("--cpu", metavar="CORES", help="CPU cores")
     p.add_argument("--name", help="what to show in `mrm status`")
 
 
@@ -67,7 +71,7 @@ def cmd_run(a):
     need = _need(a)
     name = a.name or " ".join(a.command)[:60]
     try:
-        lease = core.acquire(need, priority=a.priority, name=name)
+        lease = core.acquire(need, priority=a.priority, name=name, group=a.group)
     except ValueError as e:
         sys.exit(f"mrm: {e}")
     try:
@@ -82,7 +86,7 @@ def cmd_run(a):
 
 def cmd_acquire(a):
     try:
-        lease = core.acquire(_need(a), priority=a.priority, name=a.name, pid=a.pid or os.getppid(), wait=not a.no_wait)
+        lease = core.acquire(_need(a), priority=a.priority, name=a.name, pid=a.pid or os.getppid(), wait=not a.no_wait, group=a.group)
     except ValueError as e:
         sys.exit(f"mrm: {e}")
     if lease is None:

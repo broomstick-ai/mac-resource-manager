@@ -10,7 +10,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import mrm  # noqa: E402
 from mrm import core  # noqa: E402
 
-core.POLL = 0.05
 
 
 def sleeper(seconds=30):
@@ -22,6 +21,7 @@ class T(unittest.TestCase):
         with core._tx() as c:
             c.execute("DELETE FROM leases")
             c.execute("DELETE FROM capacity")
+            c.execute("DELETE FROM served")
         mrm.set_capacity("ram_gb", 100)
 
     def test_grant_and_release(self):
@@ -82,6 +82,32 @@ class T(unittest.TestCase):
         self.assertIsNotNone(mrm.acquire(gpu=1, timeout=10))
         self.assertGreater(time.time() - t, 0.3)
         p.wait()
+
+    def test_woken_at_once_without_polling(self):
+        import threading
+        a = mrm.acquire(gpu=1)
+        got = {}
+        th = threading.Thread(target=lambda: got.setdefault("t", (mrm.acquire(gpu=1, timeout=20), time.time())))
+        th.start(); time.sleep(0.5)
+        t = time.time(); a.release(); th.join()
+        self.assertIsNotNone(got["t"][0])
+        self.assertLess(got["t"][1] - t, 0.2)
+
+    def test_groups_take_turns(self):
+        holder, a2, b1 = sleeper(), sleeper(), sleeper()
+        try:
+            h = mrm.acquire(gpu=1, pid=holder.pid, group="a")       # group a was just served
+            with core._tx() as c:
+                for pid, g in ((a2.pid, "a"), (b1.pid, "b")):         # a asked first, b second
+                    c.execute("INSERT INTO leases(pid,name,priority,resources,state,created,grp) VALUES(?,?,?,?, 'waiting', ?, ?)",
+                              (pid, "w", 0, '{"gpu": 1.0}', time.time(), g))
+                    time.sleep(0.01)
+            h.release()
+            held = [r for r in mrm.status()["leases"] if r["state"] == "held"]
+            self.assertEqual([r["pid"] for r in held], [b1.pid])
+        finally:
+            for p in (holder, a2, b1):
+                p.kill()
 
     def test_cli_run(self):
         env = dict(os.environ, PYTHONPATH=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

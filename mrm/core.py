@@ -3,17 +3,52 @@
 A lease is a row: who (a process id), what (amounts of named resources), and a priority. Waiting leases
 are granted in order of priority, then age. A lease ends when it is released or when its process dies.
 Nothing is ever taken away from a running holder (no pre-emption).
+
+Nobody polls. A waiter sleeps in the kernel (kqueue) and is woken when a lease is released or when a
+process holding one exits.
 """
 import contextlib
 import json
 import os
+import select
 import sqlite3
 import subprocess
 import time
 from pathlib import Path
 
 HOME = Path(os.environ.get("MRM_HOME", Path.home() / ".mrm"))
-POLL = 0.5
+
+
+def _bell():
+    return HOME / "changed"
+
+
+def _ring():
+    """Tell every waiter that something changed. Waiters sleep in the kernel on this file."""
+    with open(_bell(), "a") as f:
+        f.write(".")
+    if _bell().stat().st_size > 4096:
+        open(_bell(), "w").close()
+
+
+def _sleep_until_change(pids, timeout):
+    """Block, without polling, until a lease changes or one of the holding processes exits."""
+    _bell().touch()
+    fd = os.open(_bell(), os.O_RDONLY)
+    kq = select.kqueue()
+    try:
+        events = [select.kevent(fd, select.KQ_FILTER_VNODE, select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                                select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND | select.KQ_NOTE_ATTRIB)]
+        for pid in pids:
+            events.append(select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT, select.KQ_NOTE_EXIT))
+        try:
+            kq.control(events, 0)
+        except OSError:  # a holder vanished between reading the table and watching it
+            return
+        kq.control(None, 1, timeout)
+    finally:
+        kq.close()
+        os.close(fd)
 
 
 def _db():
@@ -23,7 +58,8 @@ def _db():
     c.execute("PRAGMA journal_mode=WAL")
     c.execute("""CREATE TABLE IF NOT EXISTS leases(
         id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, name TEXT NOT NULL, priority INTEGER NOT NULL,
-        resources TEXT NOT NULL, state TEXT NOT NULL, created REAL NOT NULL, granted REAL)""")
+        resources TEXT NOT NULL, state TEXT NOT NULL, created REAL NOT NULL, granted REAL, grp TEXT)""")
+    c.execute("CREATE TABLE IF NOT EXISTS served(grp TEXT PRIMARY KEY, at REAL NOT NULL)")
     c.execute("CREATE TABLE IF NOT EXISTS capacity(resource TEXT PRIMARY KEY, amount REAL NOT NULL)")
     return c
 
@@ -50,9 +86,9 @@ def _ram_gb():
 
 
 def _defaults():
-    """What this machine has. gpu is one slot; ram_gb leaves room for the system."""
+    """What this machine has. cpu is logical cores; gpu is one slot; ram_gb leaves room for the system."""
     ram = _ram_gb()
-    return {"gpu": 1.0, "ram_gb": round(ram - max(8.0, ram * 0.125)), "net_mbps": 1000.0}
+    return {"cpu": float(os.cpu_count() or 1), "gpu": 1.0, "ram_gb": round(ram - max(8.0, ram * 0.125)), "net_mbps": 1000.0}
 
 
 def capacity(c=None):
@@ -73,6 +109,7 @@ def set_capacity(resource, amount):
             c.execute("DELETE FROM capacity WHERE resource=?", (resource,))
         else:
             c.execute("INSERT OR REPLACE INTO capacity VALUES(?,?)", (resource, float(amount)))
+    _ring()
 
 
 def _alive(pid):
@@ -100,12 +137,19 @@ def _settle(c):
             for k, v in json.loads(r["resources"]).items():
                 used[k] = used.get(k, 0) + v
     blocked = set()  # resources an earlier waiter is still waiting for: nobody behind it may take them
-    waiting = sorted((r for r in rows if r["state"] == "waiting" and r["id"] not in dead), key=lambda r: (-r["priority"], r["created"], r["id"]))
+    served = {r["grp"]: r["at"] for r in c.execute("SELECT * FROM served")}
+    # priority first; then the group that was served least recently; then whoever asked first
+    waiting = sorted((r for r in rows if r["state"] == "waiting" and r["id"] not in dead),
+                     key=lambda r: (-r["priority"], served.get(r["grp"], 0.0) if r["grp"] else 0.0, r["created"], r["id"]))
     for r in waiting:
         need = json.loads(r["resources"])
         fits = all(used.get(k, 0) + v <= cap.get(k, 0) + 1e-9 for k, v in need.items())
         if fits and not (blocked & set(need)):
-            c.execute("UPDATE leases SET state='held', granted=? WHERE id=?", (time.time(), r["id"]))
+            now = time.time()
+            c.execute("UPDATE leases SET state='held', granted=? WHERE id=?", (now, r["id"]))
+            if r["grp"]:
+                c.execute("INSERT OR REPLACE INTO served VALUES(?,?)", (r["grp"], now))
+                served[r["grp"]] = now
             for k, v in need.items():
                 used[k] = used.get(k, 0) + v
         else:
@@ -141,9 +185,10 @@ class Lease:
         self.release()
 
 
-def acquire(resources=None, priority=0, name=None, pid=None, wait=True, timeout=None, **more):
+def acquire(resources=None, priority=0, name=None, pid=None, wait=True, timeout=None, group=None, **more):
     """Ask for resources, e.g. acquire(gpu=1, ram_gb=31). Blocks until granted.
-    wait=False returns None instead of waiting. A request larger than the machine raises ValueError."""
+    wait=False returns None instead of waiting. A request larger than the machine raises ValueError.
+    group: among equal priorities, the group served least recently goes first."""
     need = {k: float(v) for k, v in {**(resources or {}), **more}.items() if v}
     cap = capacity()
     for k, v in need.items():
@@ -153,10 +198,11 @@ def acquire(resources=None, priority=0, name=None, pid=None, wait=True, timeout=
             raise ValueError(f"asked for {v:g} {k} but this machine has {cap[k]:g}")
     pid = pid or os.getpid()
     with _tx() as c:
-        id = c.execute("INSERT INTO leases(pid,name,priority,resources,state,created) VALUES(?,?,?,?, 'waiting', ?)",
-                       (pid, name or f"pid {pid}", int(priority), json.dumps(need), time.time())).lastrowid
+        id = c.execute("INSERT INTO leases(pid,name,priority,resources,state,created,grp) VALUES(?,?,?,?, 'waiting', ?, ?)",
+                       (pid, name or f"pid {pid}", int(priority), json.dumps(need), time.time(), group)).lastrowid
         _settle(c)
         state = c.execute("SELECT state FROM leases WHERE id=?", (id,)).fetchone()["state"]
+        holders = [r["pid"] for r in c.execute("SELECT pid FROM leases WHERE state='held'")]
     lease_ = Lease(id, need, int(priority), name)
     start = time.time()
     try:
@@ -164,8 +210,15 @@ def acquire(resources=None, priority=0, name=None, pid=None, wait=True, timeout=
             if not wait or (timeout is not None and time.time() - start > timeout):
                 release(id)
                 return None
-            time.sleep(POLL)
-            state = "held" if lease_.held() else "waiting"
+            left = None if timeout is None else max(0.0, timeout - (time.time() - start))
+            _sleep_until_change(holders, left)
+            with _tx() as c:
+                _settle(c)
+                row = c.execute("SELECT state FROM leases WHERE id=?", (id,)).fetchone()
+                holders = [r["pid"] for r in c.execute("SELECT pid FROM leases WHERE state='held'")]
+            state = row["state"] if row else "gone"
+            if state == "gone":
+                raise RuntimeError("the lease was removed while waiting")
     except BaseException:
         release(id)
         raise
@@ -179,6 +232,7 @@ def release(id):
     with _tx() as c:
         c.execute("DELETE FROM leases WHERE id=?", (id,))
         _settle(c)
+    _ring()
 
 
 def reap():

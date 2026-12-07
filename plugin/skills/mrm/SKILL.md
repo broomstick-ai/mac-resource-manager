@@ -1,6 +1,6 @@
 ---
 name: mrm
-description: Take turns on this Mac's GPU, memory and network with leases (the `mrm` command). Use it before starting anything heavy on this machine - a local model, a training or rendering job, a large build, a big download - and when the user asks what is using the GPU or memory, or why a job is waiting.
+description: Take turns on this Mac's GPU, memory, CPU and network with leases (the `mrm` command). Use it before starting anything heavy on this machine - a local model, a training or rendering job, a large build, a big download - and when the user asks what is using the GPU or memory, or why a job is waiting.
 ---
 
 # mrm: leases on this Mac's resources
@@ -17,7 +17,9 @@ mrm run --net 4 -- curl -LO https://example.com/big-file
 mrm run --gpu --priority 5 -- ./urgent-job        # higher priority goes first among those waiting
 ```
 
-- `--gpu` is one program at a time. `--ram` is in GB. `--net` is download MB/s.
+- `--gpu` is one program at a time. `--ram` is in GB. `--cpu` is cores. `--net` is download MB/s.
+- `--group NAME` (for example the project's name) makes projects take turns: among equal priorities the group served least recently goes next.
+- Waiting costs nothing: the command sleeps until it is woken. Run it in the background and wait for it to finish; never loop on `mrm status` to see if it is your turn.
 - Ask for what the job really needs. If you do not know the memory, estimate from the model's size on disk plus a few GB.
 - Nothing is taken away from a job that is running. Priority only orders the queue.
 - A request bigger than the machine fails at once with a message; do not retry it, make it smaller.

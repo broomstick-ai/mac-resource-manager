@@ -1,6 +1,6 @@
 # mrm: mac-resource-manager
 
-Programs on one Mac take turns on the GPU, memory and network.
+Programs on one Mac take turns on the GPU, memory, CPU and network.
 
 A Mac has one GPU and one pool of memory. Start two local models at once and both crawl, or the machine swaps. `mrm` is a small ledger that fixes this: a program says what it needs, waits until that is free, runs, and gives it back.
 
@@ -30,6 +30,7 @@ mrm status
 
 ```
 resource      in use / total
+  cpu         0 / 18
   gpu         1 / 1
   net_mbps    0 / 1000
   ram_gb      31 / 112
@@ -45,9 +46,13 @@ waiting (1), next first:
 
 **Leases.** A lease is a promise of some amount of some resources to one process. It lasts until the process releases it or dies.
 
-**Resources.** Three exist out of the box. `gpu` is a single slot. `ram_gb` is the machine's memory minus room for the system. `net_mbps` is download bandwidth. You can add your own, for example `disk_gb`.
+**Resources.** Four exist out of the box, sized from the machine. `gpu` is a single slot. `ram_gb` is the machine's memory minus room for the system. `cpu` is its cores. `net_mbps` is download bandwidth. You can add your own, for example `disk_gb`.
 
 **The queue.** Waiting programs are served by priority, highest first, then by who asked first. A small request cannot jump ahead of a bigger one that is waiting for the same resource, so nothing waits forever.
+
+**Groups.** Give related work a `--group` name, for example one per project. Among equal priorities, the group that was served least recently goes next, so one busy project cannot crowd out the others.
+
+**No polling.** A waiting program sleeps until the system wakes it: when a lease is released, or when a program holding one exits or crashes.
 
 **No pre-emption.** A running program is never interrupted. Priority only decides who is next. A program can ask whether something more important is waiting and choose to step aside.
 
@@ -64,7 +69,7 @@ waiting (1), next first:
 | `mrm capacity ram_gb 96` | change an amount, or add a resource (`default` resets it) |
 | `mrm acquire --gpu` then `mrm release ID` | take and return a lease by hand, from a shell script |
 
-Options for `run` and `acquire`: `--gpu`, `--ram 31G`, `--net 4`, `--res NAME=AMOUNT`, `--priority N`, `--name TEXT`.
+Options for `run` and `acquire`: `--gpu`, `--ram 31G`, `--cpu 8`, `--net 4`, `--res NAME=AMOUNT`, `--priority N`, `--group NAME`, `--name TEXT`.
 
 ## From Python
 
@@ -89,7 +94,7 @@ lease.release()
 
 ## Good to know
 
-- Leases belong to a process. If it dies, the lease is gone the next time anyone looks.
+- Leases belong to a process. If it dies, the lease is gone and the next program is woken.
 - A request for more than the machine has fails at once with a message.
 - Everything lives in `~/.mrm`. Set `MRM_HOME` to move it.
 - Mac only for now.
