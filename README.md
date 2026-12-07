@@ -108,7 +108,7 @@ for task in tasks:
 lease.release()
 ```
 
-`mrm.acquire(..., wait=False)` and `timeout=SECONDS` return `None` when there is no room. `mrm.status()`, `mrm.suggest(key)` and `mrm.budget(tool, resource, amount)` match the commands.
+`mrm.acquire(..., wait=False)` and `timeout=SECONDS` return `None` when there is no room. `lease.measure()` records the holder's memory use at that moment; call it while busy so `auto` learns the real peak. `mrm.status()`, `mrm.suggest(key)` and `mrm.budget(tool, resource, amount)` match the commands.
 
 ## Good to know
 

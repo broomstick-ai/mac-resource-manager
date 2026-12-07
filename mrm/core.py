@@ -295,6 +295,16 @@ class Lease:
         p = [r["priority"] for r in rows if set(json.loads(r["resources"])) & set(self.resources)]
         return max(p) if p else None
 
+    def measure(self):
+        """Record how much memory the holder is using now. Call it while busy, so `auto` learns the real peak."""
+        with _tx() as c:
+            r = c.execute("SELECT pid, peak_ram_gb FROM leases WHERE id=?", (self.id,)).fetchone()
+            if r:
+                now = _footprint_gb(r["pid"])
+                if now > (r["peak_ram_gb"] or 0):
+                    c.execute("UPDATE leases SET peak_ram_gb=? WHERE id=?", (now, self.id))
+                return now
+
     def release(self):
         release(self.id)
 
