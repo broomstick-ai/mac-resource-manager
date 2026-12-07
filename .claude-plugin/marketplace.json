@@ -1,0 +1,8 @@
+{
+  "name": "mrm",
+  "owner": { "name": "broomstick-ai" },
+  "description": "mac-resource-manager: programs take turns on one Mac's GPU, memory and network.",
+  "plugins": [
+    { "name": "mrm", "source": "./plugin", "description": "Leases on this Mac's GPU, memory and network, so heavy jobs take turns." }
+  ]
+}

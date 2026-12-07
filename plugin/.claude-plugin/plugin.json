@@ -1,0 +1,6 @@
+{
+  "name": "mrm",
+  "version": "0.1.0",
+  "description": "Leases on this Mac's GPU, memory and network, so heavy jobs take turns. Needs the mrm command (see the README).",
+  "author": { "name": "broomstick-ai" }
+}
