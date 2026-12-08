@@ -334,7 +334,7 @@ def acquire(resources=None, priority=0, name=None, pid=None, wait=True, timeout=
             past = suggest(key) if k == "ram_gb" else None
             guess = v.partition(":")[2]
             if past:
-                v = past["ram_gb"]
+                v = min(past["ram_gb"], capacity().get(k, past["ram_gb"]))  # it ran here before, so it fits: never ask for more than the machine
             elif guess:
                 v = float(guess)
             else:
