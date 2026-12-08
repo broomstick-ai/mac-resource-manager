@@ -112,6 +112,10 @@ def _db():
         CREATE TABLE IF NOT EXISTS budgets(owner TEXT NOT NULL, resource TEXT NOT NULL, amount REAL NOT NULL, PRIMARY KEY(owner, resource));
         CREATE TABLE IF NOT EXISTS history(key TEXT NOT NULL, at REAL NOT NULL, seconds REAL, asked TEXT, peak_ram_gb REAL);
         CREATE INDEX IF NOT EXISTS history_key ON history(key, at);""")
+    have = {r["name"] for r in c.execute("PRAGMA table_info(leases)")}
+    for col, kind in (("grp", "TEXT"), ("key", "TEXT"), ("peak_ram_gb", "REAL DEFAULT 0")):
+        if col not in have:  # a ledger made by an older mrm
+            c.execute(f"ALTER TABLE leases ADD COLUMN {col} {kind}")
     return c
 
 
